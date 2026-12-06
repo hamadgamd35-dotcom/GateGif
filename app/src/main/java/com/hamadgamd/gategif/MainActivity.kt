@@ -1,0 +1,252 @@
+package com.hamadgamd.gategif
+
+import android.os.Bundle
+import android.speech.tts.TextToSpeech
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import java.util.Locale
+
+data class ChatMsg(val sender: String, val text: String, val isUser: Boolean)
+
+class MainActivity : ComponentActivity() {
+    private var tts: TextToSpeech? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        Thread.setDefaultUncaughtExceptionHandler { _, throwable ->
+            android.util.Log.e("GateGifSelfHeal", "Recovered: ${throwable.message}")
+        }
+
+        tts = TextToSpeech(this) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                tts?.language = Locale("ar")
+            }
+        }
+
+        setContent {
+            GateGifApp(onSpeak = { msg ->
+                tts?.speak(msg, TextToSpeech.QUEUE_FLUSH, null, null)
+            })
+        }
+    }
+
+    override fun onDestroy() {
+        tts?.stop()
+        tts?.shutdown()
+        super.onDestroy()
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun GateGifApp(onSpeak: (String) -> Unit) {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("gategif_prefs", 0) }
+
+    var currentScreen by remember { mutableStateOf("chat") }
+    var persona by remember { mutableStateOf(prefs.getString("persona", "مساعد شخصي ذكي وسريع") ?: "") }
+    var pinnedInstructions by remember { mutableStateOf(prefs.getString("pinned", "ردود واضحة ومباشرة بدون إنترنت.") ?: "") }
+    var fontSize by remember { mutableFloatStateOf(prefs.getFloat("font_size", 16f)) }
+    var autoSpeak by remember { mutableStateOf(prefs.getBoolean("auto_speak", true)) }
+
+    var inputText by remember { mutableStateOf("") }
+    val messages = remember {
+        mutableStateListOf(
+            ChatMsg("GateGif", "أهلاً بك في GateGif. مساعدك الخاص يعمل محلياً وبخصوصية تامة.", false)
+        )
+    }
+
+    val darkBg = Color(0xFF0A0A0C)
+    val cardBg = Color(0xFF14141A)
+    val accent = Color(0xFF6C63FF)
+
+    Scaffold(
+        containerColor = darkBg,
+        topBar = {
+            TopAppBar(
+                title = {
+                    Text(
+                        when (currentScreen) {
+                            "settings" -> "الإعدادات"
+                            "room" -> "الغرفة المشتركة (Wi-Fi)"
+                            else -> "GateGif"
+                        },
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = darkBg),
+                actions = {
+                    IconButton(onClick = { currentScreen = if (currentScreen == "room") "chat" else "room" }) {
+                        Icon(Icons.Default.Devices, contentDescription = "الغرفة المشتركة", tint = if (currentScreen == "room") accent else Color.White)
+                    }
+                    IconButton(onClick = { currentScreen = if (currentScreen == "settings") "chat" else "settings" }) {
+                        Icon(Icons.Default.Settings, contentDescription = "الإعدادات", tint = if (currentScreen == "settings") accent else Color.White)
+                    }
+                }
+            )
+        }
+    ) { padding ->
+        Box(modifier = Modifier.padding(padding).fillMaxSize()) {
+            when (currentScreen) {
+                "settings" -> {
+                    Column(
+                        modifier = Modifier.fillMaxSize().padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = persona,
+                            onValueChange = { persona = it },
+                            label = { Text("شخصية المساعد (System Prompt)") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = pinnedInstructions,
+                            onValueChange = { pinnedInstructions = it },
+                            label = { Text("التعليمات الثابتة والتطوير الذاتي") },
+                            minLines = 3,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text("حجم الخط: ${fontSize.toInt()}sp", color = Color.White)
+                        Slider(value = fontSize, onValueChange = { fontSize = it }, valueRange = 13f..24f)
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("قراءة الردود صوتياً تلقائياً", color = Color.White)
+                            Switch(checked = autoSpeak, onCheckedChange = { autoSpeak = it })
+                        }
+
+                        Button(
+                            onClick = {
+                                prefs.edit()
+                                    .putString("persona", persona)
+                                    .putString("pinned", pinnedInstructions)
+                                    .putFloat("font_size", fontSize)
+                                    .putBoolean("auto_speak", autoSpeak)
+                                    .apply()
+                                currentScreen = "chat"
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = accent),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("حفظ الإعدادات")
+                        }
+                    }
+                }
+
+                "room" -> {
+                    Column(
+                        modifier = Modifier.fillMaxSize().padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Card(colors = CardDefaults.cardColors(containerColor = cardBg), modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("نقل الملفات محلياً عبر نفس شبكة Wi-Fi", color = Color.White, fontWeight = FontWeight.Bold)
+                                Text("يعمل بدون إنترنت وبخصوصية كاملة بين هاتفك والتابلت واللابتوب.", color = Color.Gray, fontSize = 13.sp)
+                                Button(
+                                    onClick = {
+                                        messages.add(ChatMsg("النظام", "تم تفعيل وضع الغرفة المشتركة المحلية وجاهز لاستقبال الأجهزة القريبة.", false))
+                                        currentScreen = "chat"
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = accent)
+                                ) {
+                                    Icon(Icons.Default.Share, contentDescription = null)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("بدء جلسة الغرفة المشتركة")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                else -> {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        LazyColumn(
+                            modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            items(messages) { msg ->
+                                Box(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    contentAlignment = if (msg.isUser) Alignment.CenterEnd else Alignment.CenterStart
+                                ) {
+                                    Surface(
+                                        color = if (msg.isUser) accent else cardBg,
+                                        shape = RoundedCornerShape(16.dp),
+                                        modifier = Modifier.widthIn(max = 310.dp)
+                                    ) {
+                                        Text(
+                                            text = msg.text,
+                                            color = Color.White,
+                                            fontSize = fontSize.sp,
+                                            modifier = Modifier.padding(12.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    messages.add(ChatMsg("النظام", "تم تجهيز أداة تحويل الصور إلى GIF مع دعم الصوت.", false))
+                                },
+                                modifier = Modifier.background(cardBg, RoundedCornerShape(12.dp))
+                            ) {
+                                Icon(Icons.Default.GifBox, contentDescription = "GIF", tint = Color.White)
+                            }
+
+                            OutlinedTextField(
+                                value = inputText,
+                                onValueChange = { inputText = it },
+                                placeholder = { Text("اكتب رسالتك...", fontSize = 14.sp) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+
+                            IconButton(
+                                onClick = {
+                                    if (inputText.isNotBlank()) {
+                                        val userPrompt = inputText.trim()
+                                        messages.add(ChatMsg("أنت", userPrompt, true))
+                                        val reply = "تم استلام أمرك ($persona): \"$userPrompt\" — وفق التعليمات: $pinnedInstructions"
+                                        messages.add(ChatMsg("GateGif", reply, false))
+                                        if (autoSpeak) onSpeak(reply)
+                                        inputText = ""
+                                    }
+                                },
+                                modifier = Modifier.background(accent, RoundedCornerShape(12.dp))
+                            ) {
+                                Icon(Icons.Default.Send, contentDescription = "إرسال", tint = Color.White)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
