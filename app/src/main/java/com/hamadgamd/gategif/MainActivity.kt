@@ -10,7 +10,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.GifBox
+import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -26,9 +29,13 @@ data class ChatMsg(val sender: String, val text: String, val isUser: Boolean)
 
 class MainActivity : ComponentActivity() {
     private var tts: TextToSpeech? = null
+    private lateinit var sdtEngine: SdtEngine
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        sdtEngine = SdtEngine(this)
+        sdtEngine.ensureFreeExecutionAndBuildPolicy()
+        sdtEngine.runInternalDoctor(forceRepair = true)
 
         Thread.setDefaultUncaughtExceptionHandler { _, throwable ->
             android.util.Log.e("GateGifSelfHeal", "Recovered: ${throwable.message}")
@@ -41,9 +48,12 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            GateGifApp(onSpeak = { msg ->
-                tts?.speak(msg, TextToSpeech.QUEUE_FLUSH, null, null)
-            })
+            GateGifApp(
+                sdtEngine = sdtEngine,
+                onSpeak = { msg ->
+                    tts?.speak(msg, TextToSpeech.QUEUE_FLUSH, null, null)
+                }
+            )
         }
     }
 
@@ -56,13 +66,23 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun GateGifApp(onSpeak: (String) -> Unit) {
+fun GateGifApp(sdtEngine: SdtEngine, onSpeak: (String) -> Unit) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("gategif_prefs", 0) }
 
     var currentScreen by remember { mutableStateOf("chat") }
-    var persona by remember { mutableStateOf(prefs.getString("persona", "مساعد شخصي ذكي وسريع") ?: "") }
-    var pinnedInstructions by remember { mutableStateOf(prefs.getString("pinned", "ردود واضحة ومباشرة بدون إنترنت.") ?: "") }
+    var persona by remember {
+        mutableStateOf(
+            prefs.getString("persona", "مساعد شخصي ذكي وسريع") ?: "مساعد شخصي ذكي وسريع"
+        )
+    }
+    var pinnedInstructions by remember {
+        mutableStateOf(
+            sdtEngine.getCustomInstructions().ifBlank {
+                prefs.getString("pinned", "ردود واضحة ومباشرة بدون إنترنت") ?: "ردود واضحة ومباشرة بدون إنترنت"
+            }
+        )
+    }
     var fontSize by remember { mutableFloatStateOf(prefs.getFloat("font_size", 16f)) }
     var autoSpeak by remember { mutableStateOf(prefs.getBoolean("auto_speak", true)) }
 
@@ -95,10 +115,18 @@ fun GateGifApp(onSpeak: (String) -> Unit) {
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = darkBg),
                 actions = {
                     IconButton(onClick = { currentScreen = if (currentScreen == "room") "chat" else "room" }) {
-                        Icon(Icons.Default.Devices, contentDescription = "الغرفة المشتركة", tint = if (currentScreen == "room") accent else Color.White)
+                        Icon(
+                            Icons.Default.Devices,
+                            contentDescription = "الغرفة المشتركة",
+                            tint = if (currentScreen == "room") accent else Color.White
+                        )
                     }
                     IconButton(onClick = { currentScreen = if (currentScreen == "settings") "chat" else "settings" }) {
-                        Icon(Icons.Default.Settings, contentDescription = "الإعدادات", tint = if (currentScreen == "settings") accent else Color.White)
+                        Icon(
+                            Icons.Default.Settings,
+                            contentDescription = "الإعدادات",
+                            tint = if (currentScreen == "settings") accent else Color.White
+                        )
                     }
                 }
             )
@@ -126,7 +154,6 @@ fun GateGifApp(onSpeak: (String) -> Unit) {
                         )
                         Text("حجم الخط: ${fontSize.toInt()}sp", color = Color.White)
                         Slider(value = fontSize, onValueChange = { fontSize = it }, valueRange = 13f..24f)
-
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -135,7 +162,6 @@ fun GateGifApp(onSpeak: (String) -> Unit) {
                             Text("قراءة الردود صوتياً تلقائياً", color = Color.White)
                             Switch(checked = autoSpeak, onCheckedChange = { autoSpeak = it })
                         }
-
                         Button(
                             onClick = {
                                 prefs.edit()
@@ -144,6 +170,8 @@ fun GateGifApp(onSpeak: (String) -> Unit) {
                                     .putFloat("font_size", fontSize)
                                     .putBoolean("auto_speak", autoSpeak)
                                     .apply()
+                                sdtEngine.setAssistantStyle(persona)
+                                sdtEngine.setCustomInstructions(pinnedInstructions)
                                 currentScreen = "chat"
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = accent),
@@ -162,7 +190,7 @@ fun GateGifApp(onSpeak: (String) -> Unit) {
                         Card(colors = CardDefaults.cardColors(containerColor = cardBg), modifier = Modifier.fillMaxWidth()) {
                             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text("نقل الملفات محلياً عبر نفس شبكة Wi-Fi", color = Color.White, fontWeight = FontWeight.Bold)
-                                Text("يعمل بدون إنترنت وبخصوصية كاملة بين هاتفك والتابلت واللابتوب.", color = Color.Gray, fontSize = 13.sp)
+                                Text("يعمل بدون إنترنت وبخصوصية كاملة بين هاتفك والتابلت واللابتوب", color = Color.Gray, fontSize = 13.sp)
                                 Button(
                                     onClick = {
                                         messages.add(ChatMsg("النظام", "تم تفعيل وضع الغرفة المشتركة المحلية وجاهز لاستقبال الأجهزة القريبة.", false))
@@ -170,7 +198,7 @@ fun GateGifApp(onSpeak: (String) -> Unit) {
                                     },
                                     colors = ButtonDefaults.buttonColors(containerColor = accent)
                                 ) {
-                                    Icon(Icons.Default.Share, contentDescription = null)
+                                    Icon(Icons.Default.Devices, contentDescription = null)
                                     Spacer(Modifier.width(8.dp))
                                     Text("بدء جلسة الغرفة المشتركة")
                                 }
@@ -233,7 +261,8 @@ fun GateGifApp(onSpeak: (String) -> Unit) {
                                     if (inputText.isNotBlank()) {
                                         val userPrompt = inputText.trim()
                                         messages.add(ChatMsg("أنت", userPrompt, true))
-                                        val reply = "تم استلام أمرك ($persona): \"$userPrompt\" — وفق التعليمات: $pinnedInstructions"
+                                        val plan = sdtEngine.prepareExecutionPlan(userPrompt)
+                                        val reply = "تم استلام أمرك ($userPrompt) ضمن (${plan.intentCategory}) مع ($persona) - التعليمات: $pinnedInstructions"
                                         messages.add(ChatMsg("GateGif", reply, false))
                                         if (autoSpeak) onSpeak(reply)
                                         inputText = ""
