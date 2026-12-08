@@ -46,6 +46,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        // تهيئة المحركات الأساسية مع حماية ضد أي استثناء عند التشغيل
         try {
             sdtEngine = SdtEngine(applicationContext)
             sdtEngine.ensureFreeExecutionAndBuildPolicy()
@@ -55,10 +56,15 @@ class MainActivity : ComponentActivity() {
             sdtEngine = SdtEngine(applicationContext)
         }
 
-        gifMediaEngine = GifMediaEngine(applicationContext)
-        imageVaultEngine = ImageVaultEngine(applicationContext)
-        localDropEngine = LocalDropEngine(applicationContext)
+        try {
+            gifMediaEngine = GifMediaEngine(applicationContext)
+            imageVaultEngine = ImageVaultEngine(applicationContext)
+            localDropEngine = LocalDropEngine(applicationContext)
+        } catch (e: Exception) {
+            Log.e("GateGifInit", "Media/Vault/Drop init error: ${e.message}")
+        }
 
+        // تهيئة القراءة الصوتية النصية بأمان
         try {
             tts = TextToSpeech(applicationContext) { status ->
                 if (status == TextToSpeech.SUCCESS) {
@@ -126,7 +132,11 @@ fun GateGifApp(
     }
     var pinnedInstructions by remember {
         mutableStateOf(
-            sdtEngine.getCustomInstructions().ifBlank {
+            try {
+                sdtEngine.getCustomInstructions().ifBlank {
+                    prefs.getString("pinned", "ردود واضحة ومباشرة بدون إنترنت") ?: "ردود واضحة ومباشرة بدون إنترنت"
+                }
+            } catch (_: Exception) {
                 prefs.getString("pinned", "ردود واضحة ومباشرة بدون إنترنت") ?: "ردود واضحة ومباشرة بدون إنترنت"
             }
         )
@@ -154,6 +164,7 @@ fun GateGifApp(
     var nearbyDevices by remember { mutableStateOf<List<LocalDropEngine.NearbyDevice>>(emptyList()) }
     var selectedTargetDevice by remember { mutableStateOf<LocalDropEngine.NearbyDevice?>(null) }
 
+    // تشغيل الغرفة المشتركة المحلية بأمان في الخلفية
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
             try {
@@ -206,13 +217,19 @@ fun GateGifApp(
         val target = selectedTargetDevice
         if (uri != null && target != null) {
             coroutineScope.launch(Dispatchers.IO) {
-                val ok = localDropEngine.sendFileToDevice(target, uri)
-                withContext(Dispatchers.Main) {
-                    Toast.makeText(
-                        context,
-                        if (ok) "تم إرسال الملف بنجاح إلى ${target.deviceTitle}" else "تعذر إرسال الملف",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                try {
+                    val ok = localDropEngine.sendFileToDevice(target, uri)
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(
+                            context,
+                            if (ok) "تم إرسال الملف بنجاح إلى ${target.deviceTitle}" else "تعذر إرسال الملف",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                } catch (e: Exception) {
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(context, "خطأ في الإرسال: ${e.message}", Toast.LENGTH_SHORT).show()
+                    }
                 }
             }
         }
@@ -224,6 +241,7 @@ fun GateGifApp(
 
     Surface(modifier = Modifier.fillMaxSize(), color = darkBg) {
         Column(modifier = Modifier.fillMaxSize()) {
+            // الشريط العلوي للتنقل بين المحادثة والغرفة والإعدادات
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -282,8 +300,10 @@ fun GateGifApp(
                                     .putFloat("font_size", fontSize)
                                     .putBoolean("auto_speak", autoSpeak)
                                     .apply()
-                                sdtEngine.setAssistantStyle(persona)
-                                sdtEngine.setCustomInstructions(pinnedInstructions)
+                                try {
+                                    sdtEngine.setAssistantStyle(persona)
+                                    sdtEngine.setCustomInstructions(pinnedInstructions)
+                                } catch (_: Exception) {}
                                 currentScreen = "chat"
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = accent),
@@ -406,8 +426,12 @@ fun GateGifApp(
                                     if (inputText.isNotBlank()) {
                                         val userPrompt = inputText.trim()
                                         messages.add(ChatMsg("أنت", userPrompt, true))
-                                        val plan = sdtEngine.prepareExecutionPlan(userPrompt)
-                                        val reply = "تم استلام أمرك ($userPrompt) ضمن (${plan.intentCategory}) مع ($persona) - التعليمات: $pinnedInstructions"
+                                        val reply = try {
+                                            val plan = sdtEngine.prepareExecutionPlan(userPrompt)
+                                            "تم استلام أمرك ($userPrompt) ضمن (${plan.intentCategory}) مع ($persona) - التعليمات: $pinnedInstructions"
+                                        } catch (_: Exception) {
+                                            "تم استلام رسالتك: $userPrompt ($persona)"
+                                        }
                                         messages.add(ChatMsg("GateGif", reply, false))
                                         if (autoSpeak) onSpeak(reply)
                                         inputText = ""
@@ -424,6 +448,7 @@ fun GateGifApp(
         }
     }
 
+    // نافذة تحويل الصور إلى GIF
     if (showGifStudioDialog && pendingGifImages.isNotEmpty()) {
         AlertDialog(
             onDismissRequest = { showGifStudioDialog = false },
@@ -434,12 +459,18 @@ fun GateGifApp(
                     val imgs = pendingGifImages
                     showGifStudioDialog = false
                     coroutineScope.launch(Dispatchers.IO) {
-                        val gifFile = gifMediaEngine.createAnimatedGifFromUris(imgs, 500)
-                        withContext(Dispatchers.Main) {
-                            if (gifFile != null) {
-                                messages.add(ChatMsg("GateGif", "تم إنشاء ملف GIF بنجاح: ${gifFile.absolutePath}", false))
-                            } else {
-                                Toast.makeText(context, "تعذر إنشاء GIF", Toast.LENGTH_SHORT).show()
+                        try {
+                            val gifFile = gifMediaEngine.createAnimatedGifFromUris(imgs, 500)
+                            withContext(Dispatchers.Main) {
+                                if (gifFile != null) {
+                                    messages.add(ChatMsg("GateGif", "تم إنشاء ملف GIF بنجاح: ${gifFile.absolutePath}", false))
+                                } else {
+                                    Toast.makeText(context, "تعذر إنشاء GIF", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        } catch (e: Exception) {
+                            withContext(Dispatchers.Main) {
+                                Toast.makeText(context, "خطأ في إنشاء GIF: ${e.message}", Toast.LENGTH_SHORT).show()
                             }
                         }
                     }
@@ -451,6 +482,7 @@ fun GateGifApp(
         )
     }
 
+    // نافذة حفظ صورة في الخزنة المشفرة
     if (showVaultSaveDialog && pendingVaultImageUri != null) {
         AlertDialog(
             onDismissRequest = { showVaultSaveDialog = false },
@@ -477,13 +509,19 @@ fun GateGifApp(
                     showVaultSaveDialog = false
                     if (uri != null) {
                         coroutineScope.launch(Dispatchers.IO) {
-                            val saved = imageVaultEngine.saveImageToVault(uri, label, pin, true)
-                            withContext(Dispatchers.Main) {
-                                Toast.makeText(
-                                    context,
-                                    if (saved != null) "تم حفظ الصورة في الخزنة بأمان" else "فشل الحفظ",
-                                    Toast.LENGTH_SHORT
-                                ).show()
+                            try {
+                                val saved = imageVaultEngine.saveImageToVault(uri, label, pin, true)
+                                withContext(Dispatchers.Main) {
+                                    Toast.makeText(
+                                        context,
+                                        if (saved != null) "تم حفظ الصورة في الخزنة بأمان" else "فشل الحفظ",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            } catch (e: Exception) {
+                                withContext(Dispatchers.Main) {
+                                    Toast.makeText(context, "خطأ في الخزنة: ${e.message}", Toast.LENGTH_SHORT).show()
+                                }
                             }
                         }
                     }
