@@ -3,6 +3,7 @@ package com.hamadgamd.gategif
 import android.net.Uri
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
+import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -44,22 +45,35 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        sdtEngine = SdtEngine(this)
-        gifMediaEngine = GifMediaEngine(this)
-        imageVaultEngine = ImageVaultEngine(this)
-        localDropEngine = LocalDropEngine(this)
 
-        sdtEngine.ensureFreeExecutionAndBuildPolicy()
-        sdtEngine.runInternalDoctor(forceRepair = true)
-
-        Thread.setDefaultUncaughtExceptionHandler { _, throwable ->
-            android.util.Log.e("GateGifSelfHeal", "Recovered: ${throwable.message}")
+        try {
+            sdtEngine = SdtEngine(applicationContext)
+            sdtEngine.ensureFreeExecutionAndBuildPolicy()
+            sdtEngine.runInternalDoctor(forceRepair = true)
+        } catch (e: Exception) {
+            Log.e("GateGifInit", "SdtEngine init warning: ${e.message}")
+            sdtEngine = SdtEngine(applicationContext)
         }
 
-        tts = TextToSpeech(this) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                tts?.language = Locale("ar")
+        gifMediaEngine = GifMediaEngine(applicationContext)
+        imageVaultEngine = ImageVaultEngine(applicationContext)
+        localDropEngine = LocalDropEngine(applicationContext)
+
+        try {
+            tts = TextToSpeech(applicationContext) { status ->
+                if (status == TextToSpeech.SUCCESS) {
+                    try {
+                        val res = tts?.setLanguage(Locale("ar"))
+                        if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
+                            tts?.language = Locale.US
+                        }
+                    } catch (e: Exception) {
+                        Log.e("GateGifTTS", "TTS language error: ${e.message}")
+                    }
+                }
             }
+        } catch (e: Exception) {
+            Log.e("GateGifTTS", "TTS init failed: ${e.message}")
         }
 
         setContent {
@@ -69,18 +83,26 @@ class MainActivity : ComponentActivity() {
                 imageVaultEngine = imageVaultEngine,
                 localDropEngine = localDropEngine,
                 onSpeak = { msg ->
-                    tts?.speak(msg, TextToSpeech.QUEUE_FLUSH, null, null)
+                    try {
+                        tts?.speak(msg, TextToSpeech.QUEUE_FLUSH, null, "gategif_tts")
+                    } catch (e: Exception) {
+                        Log.e("GateGifTTS", "Speak error: ${e.message}")
+                    }
                 }
             )
         }
     }
 
     override fun onDestroy() {
-        tts?.stop()
-        tts?.shutdown()
-        if (::localDropEngine.isInitialized) {
-            localDropEngine.stopSharedRoom()
-        }
+        try {
+            tts?.stop()
+            tts?.shutdown()
+        } catch (_: Exception) {}
+        try {
+            if (::localDropEngine.isInitialized) {
+                localDropEngine.stopSharedRoom()
+            }
+        } catch (_: Exception) {}
         super.onDestroy()
     }
 }
@@ -100,9 +122,7 @@ fun GateGifApp(
 
     var currentScreen by remember { mutableStateOf("chat") }
     var persona by remember {
-        mutableStateOf(
-            prefs.getString("persona", "مساعد شخصي ذكي وسريع") ?: "مساعد شخصي ذكي وسريع"
-        )
+        mutableStateOf(prefs.getString("persona", "مساعد شخصي ذكي وسريع") ?: "مساعد شخصي ذكي وسريع")
     }
     var pinnedInstructions by remember {
         mutableStateOf(
@@ -126,15 +146,41 @@ fun GateGifApp(
 
     var pendingVaultImageUri by remember { mutableStateOf<Uri?>(null) }
     var showVaultSaveDialog by remember { mutableStateOf(false) }
-    var showVaultListDialog by remember { mutableStateOf(false) }
     var vaultLabelInput by remember { mutableStateOf("") }
     var vaultPinInput by remember { mutableStateOf("") }
-    var vaultLockChecked by remember { mutableStateOf(true) }
 
-    var roomIp by remember { mutableStateOf("") }
+    var roomIp by remember { mutableStateOf("127.0.0.1") }
     var roomPort by remember { mutableIntStateOf(0) }
     var nearbyDevices by remember { mutableStateOf<List<LocalDropEngine.NearbyDevice>>(emptyList()) }
     var selectedTargetDevice by remember { mutableStateOf<LocalDropEngine.NearbyDevice?>(null) }
+
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            try {
+                localDropEngine.startSharedRoom(
+                    deviceTitle = android.os.Build.MODEL ?: "GateGif-Device",
+                    onFileReceived = { file, sender ->
+                        coroutineScope.launch(Dispatchers.Main) {
+                            messages.add(ChatMsg("النظام", "تم استلام ملف (${file.name}) من $sender", false))
+                        }
+                    },
+                    onDevicesChanged = { devices ->
+                        coroutineScope.launch(Dispatchers.Main) {
+                            nearbyDevices = devices
+                        }
+                    }
+                )
+                val ip = localDropEngine.getLocalWifiIpAddress()
+                val port = localDropEngine.getListeningPort()
+                withContext(Dispatchers.Main) {
+                    roomIp = ip
+                    roomPort = port
+                }
+            } catch (e: Exception) {
+                Log.e("GateGifRoom", "Shared room safe fallback: ${e.message}")
+            }
+        }
+    }
 
     val pickImagesForGifLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.GetMultipleContents()
@@ -142,35 +188,6 @@ fun GateGifApp(
         if (uris.isNotEmpty()) {
             pendingGifImages = uris
             showGifStudioDialog = true
-        } else {
-            messages.add(ChatMsg("النظام", "لم يتم اختيار صور لإنشاء GIF.", false))
-        }
-    }
-
-    val pickAudioForGifLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.GetContent()
-    ) { audioUri ->
-        val imagesSnapshot = pendingGifImages
-        if (audioUri != null && imagesSnapshot.isNotEmpty()) {
-            messages.add(ChatMsg("GitGif", "جاري دمج ${imagesSnapshot.size} صور مع الصوت المختار...", false))
-            coroutineScope.launch(Dispatchers.IO) {
-                try {
-                    val result = gifMediaEngine.createAnimatedMediaWithAudio(imagesSnapshot, audioUri)
-                    withContext(Dispatchers.Main) {
-                        messages.add(
-                            ChatMsg(
-                                "GitGif",
-                                "تم إنشاء الفيديو المتحرك مع الصوت بنجاح (${result.framesCount} إطارات):\n${result.outputFile.absolutePath}",
-                                false
-                            )
-                        )
-                    }
-                } catch (e: Exception) {
-                    withContext(Dispatchers.Main) {
-                        messages.add(ChatMsg("النظام", "تعذر دمج الصوت: ${e.message ?: "خطأ غير متوقع"}", false))
-                    }
-                }
-            }
         }
     }
 
@@ -179,292 +196,83 @@ fun GateGifApp(
     ) { uri ->
         if (uri != null) {
             pendingVaultImageUri = uri
-            vaultLabelInput = ""
-            vaultPinInput = ""
-            vaultLockChecked = true
             showVaultSaveDialog = true
         }
     }
 
     val pickFileForRoomLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent()
-    ) { fileUri ->
+    ) { uri ->
         val target = selectedTargetDevice
-        if (fileUri != null && target != null) {
-            messages.add(ChatMsg("GitGif", "جاري إرسال الملف عبر الواي فاي المحلي إلى ${target.deviceTitle}...", false))
-            localDropEngine.sendFileToDevice(
-                targetHost = target.hostAddress,
-                targetPort = target.port,
-                fileUri = fileUri,
-                onSuccess = { sentName ->
-                    coroutineScope.launch(Dispatchers.Main) {
-                        messages.add(ChatMsg("GitGif", "تم إرسال الملف بنجاح: $sentName", false))
-                    }
-                },
-                onError = { err ->
-                    coroutineScope.launch(Dispatchers.Main) {
-                        messages.add(ChatMsg("النظام", "تعذر الإرسال: $err", false))
-                    }
+        if (uri != null && target != null) {
+            coroutineScope.launch(Dispatchers.IO) {
+                val ok = localDropEngine.sendFileToDevice(target, uri)
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(
+                        context,
+                        if (ok) "تم إرسال الملف بنجاح إلى ${target.deviceTitle}" else "تعذر إرسال الملف",
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
-            )
+            }
         }
     }
 
-    LaunchedEffect(currentScreen) {
-        if (currentScreen == "room") {
-            localDropEngine.startSharedRoom(
-                onFileReceived = { file, sender ->
-                    coroutineScope.launch(Dispatchers.Main) {
-                        messages.add(
-                            ChatMsg(
-                                "الغرفة المشتركة",
-                                "تم استلام ملف من ($sender):\n${file.absolutePath}",
-                                false
-                            )
-                        )
-                    }
-                },
-                onDevicesUpdated = { devices ->
-                    coroutineScope.launch(Dispatchers.Main) {
-                        nearbyDevices = devices
-                    }
-                }
-            )
-            roomIp = localDropEngine.getLocalWifiIpAddress()
-            roomPort = localDropEngine.getListeningPort()
-            nearbyDevices = localDropEngine.getCurrentDevices()
-        }
-    }
+    val darkBg = Color(0xFF0F172A)
+    val cardBg = Color(0xFF1E293B)
+    val accent = Color(0xFF38BDF8)
 
-    if (showGifStudioDialog) {
-        AlertDialog(
-            onDismissRequest = { showGifStudioDialog = false },
-            title = { Text("استوديو GIF (${pendingGifImages.size} صور)") },
-            text = { Text("اختر تصدير الصور كملف GIF متحرك أو دمجها مع مقطع صوتي.") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showGifStudioDialog = false
-                        val imagesSnapshot = pendingGifImages
-                        messages.add(ChatMsg("GitGif", "جاري تحويل ${imagesSnapshot.size} صور إلى GIF...", false))
-                        coroutineScope.launch(Dispatchers.IO) {
-                            try {
-                                val res = gifMediaEngine.createAnimatedGif(imagesSnapshot)
-                                withContext(Dispatchers.Main) {
-                                    messages.add(
-                                        ChatMsg(
-                                            "GitGif",
-                                            "تم إنشاء الـ GIF بنجاح (${res.framesCount} إطارات):\n${res.outputFile.absolutePath}",
-                                            false
-                                        )
-                                    )
-                                }
-                            } catch (e: Exception) {
-                                withContext(Dispatchers.Main) {
-                                    messages.add(ChatMsg("النظام", "تعذر إنشاء الـ GIF: ${e.message ?: "خطأ"}", false))
-                                }
-                            }
-                        }
+    Surface(modifier = Modifier.fillMaxSize(), color = darkBg) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(cardBg)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("GateGif", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    IconButton(onClick = { pickImagesForGifLauncher.launch("image/*") }) {
+                        Icon(Icons.Default.GifBox, contentDescription = "GIF", tint = accent)
                     }
-                ) {
-                    Text("تصدير GIF")
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = {
-                        showGifStudioDialog = false
-                        pickAudioForGifLauncher.launch("audio/*")
-                    }
-                ) {
-                    Text("دمج مع صوت")
-                }
-            }
-        )
-    }
-
-    if (showVaultSaveDialog && pendingVaultImageUri != null) {
-        AlertDialog(
-            onDismissRequest = { showVaultSaveDialog = false },
-            title = { Text("حفظ صورة في الخزنة") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = vaultLabelInput,
-                        onValueChange = { vaultLabelInput = it },
-                        label = { Text("اسم الصورة (اختياري)") },
-                        singleLine = true
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("قفل برقم سري")
-                        Switch(checked = vaultLockChecked, onCheckedChange = { vaultLockChecked = it })
-                    }
-                    if (vaultLockChecked) {
-                        OutlinedTextField(
-                            value = vaultPinInput,
-                            onValueChange = { vaultPinInput = it },
-                            label = { Text("الرقم السري (4 أرقام فأكثر)") },
-                            singleLine = true
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val uri = pendingVaultImageUri ?: return@TextButton
-                        if (vaultLockChecked) {
-                            if (vaultPinInput.trim().length < 4) {
-                                Toast.makeText(context, "اكتب رقماً سرياً من 4 أرقام فأكثر", Toast.LENGTH_SHORT).show()
-                                return@TextButton
-                            }
-                            if (!imageVaultEngine.hasPin()) {
-                                imageVaultEngine.setOrChangePin(vaultPinInput.trim())
-                            }
-                            val saved = imageVaultEngine.savePhotoFromUri(uri, vaultLabelInput, true, vaultPinInput.trim())
-                            if (saved != null) {
-                                messages.add(ChatMsg("GitGif", "تم حفظ وقفل الصورة برقم سري: ${saved.label}", false))
-                                showVaultSaveDialog = false
-                            } else {
-                                Toast.makeText(context, "الرقم السري غير صحيح", Toast.LENGTH_SHORT).show()
-                            }
-                        } else {
-                            val saved = imageVaultEngine.savePhotoFromUri(uri, vaultLabelInput, false, null)
-                            if (saved != null) {
-                                messages.add(ChatMsg("GitGif", "تم حفظ الصورة بحالة مفتوحة:\n${saved.filePath}", false))
-                            }
-                            showVaultSaveDialog = false
-                        }
-                    }
-                ) {
-                    Text("حفظ")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showVaultSaveDialog = false }) {
-                    Text("إلغاء")
-                }
-            }
-        )
-    }
-
-    if (showVaultListDialog) {
-        val vaultItems = remember(showVaultListDialog) { imageVaultEngine.getAllItems() }
-        AlertDialog(
-            onDismissRequest = { showVaultListDialog = false },
-            title = { Text("صور الخزنة (${vaultItems.size})") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (vaultItems.isEmpty()) {
-                        Text("لا توجد صور محفوظة بعد.")
-                    } else {
-                        vaultItems.take(8).forEach { item ->
-                            val statusLabel = if (item.isLocked) "🔒 مقفولة" else "🔓 مفتوحة"
-                            Text(
-                                "${item.label} ($statusLabel)\n${item.filePath}",
-                                fontSize = 12.sp
-                            )
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showVaultListDialog = false
-                        pickImageForVaultLauncher.launch("image/*")
-                    }
-                ) {
-                    Text("إضافة صورة")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showVaultListDialog = false }) {
-                    Text("إغلاق")
-                }
-            }
-        )
-    }
-
-    val darkBg = Color(0xFF0A0A0C)
-    val cardBg = Color(0xFF14141A)
-    val accent = Color(0xFF6C63FF)
-
-    Scaffold(
-        containerColor = darkBg,
-        topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        when (currentScreen) {
-                            "settings" -> "الإعدادات"
-                            "room" -> "الغرفة المشتركة (Wi-Fi)"
-                            else -> "GateGif"
-                        },
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold
-                    )
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = darkBg),
-                actions = {
-                    IconButton(onClick = { showVaultListDialog = true }) {
-                        Icon(
-                            Icons.Default.Lock,
-                            contentDescription = "خزنة الصور",
-                            tint = Color.White
-                        )
+                    IconButton(onClick = { pickImageForVaultLauncher.launch("image/*") }) {
+                        Icon(Icons.Default.Lock, contentDescription = "Vault", tint = accent)
                     }
                     IconButton(onClick = { currentScreen = if (currentScreen == "room") "chat" else "room" }) {
-                        Icon(
-                            Icons.Default.Devices,
-                            contentDescription = "الغرفة المشتركة",
-                            tint = if (currentScreen == "room") accent else Color.White
-                        )
+                        Icon(Icons.Default.Devices, contentDescription = "Room", tint = accent)
                     }
                     IconButton(onClick = { currentScreen = if (currentScreen == "settings") "chat" else "settings" }) {
-                        Icon(
-                            Icons.Default.Settings,
-                            contentDescription = "الإعدادات",
-                            tint = if (currentScreen == "settings") accent else Color.White
-                        )
+                        Icon(Icons.Default.Settings, contentDescription = "Settings", tint = accent)
                     }
                 }
-            )
-        }
-    ) { padding ->
-        Box(modifier = Modifier.padding(padding).fillMaxSize()) {
+            }
+
             when (currentScreen) {
                 "settings" -> {
                     Column(
-                        modifier = Modifier.fillMaxSize().padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        Text("إعدادات المساعد المحلي", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                         OutlinedTextField(
                             value = persona,
                             onValueChange = { persona = it },
-                            label = { Text("شخصية المساعد (System Prompt)") },
+                            label = { Text("شخصية المساعد") },
                             modifier = Modifier.fillMaxWidth()
                         )
                         OutlinedTextField(
                             value = pinnedInstructions,
                             onValueChange = { pinnedInstructions = it },
-                            label = { Text("التعليمات الثابتة والتطوير الذاتي") },
-                            minLines = 3,
+                            label = { Text("التعليمات المثبتة") },
                             modifier = Modifier.fillMaxWidth()
                         )
-                        Text("حجم الخط: ${fontSize.toInt()}sp", color = Color.White)
-                        Slider(value = fontSize, onValueChange = { fontSize = it }, valueRange = 13f..24f)
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = autoSpeak, onCheckedChange = { autoSpeak = it })
                             Text("قراءة الردود صوتياً تلقائياً", color = Color.White)
-                            Switch(checked = autoSpeak, onCheckedChange = { autoSpeak = it })
                         }
                         Button(
                             onClick = {
@@ -481,20 +289,28 @@ fun GateGifApp(
                             colors = ButtonDefaults.buttonColors(containerColor = accent),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("حفظ الإعدادات")
+                            Text("حفظ الإعدادات", color = Color.Black, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
 
                 "room" -> {
                     Column(
-                        modifier = Modifier.fillMaxSize().padding(16.dp),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Card(colors = CardDefaults.cardColors(containerColor = cardBg), modifier = Modifier.fillMaxWidth()) {
-                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = cardBg),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                                 Text("نقل الملفات محلياً عبر نفس شبكة Wi-Fi", color = Color.White, fontWeight = FontWeight.Bold)
-                                Text("يعمل بدون إنترنت وبخصوصية كاملة بين هاتفك والتابلت واللابتوب", color = Color.Gray, fontSize = 13.sp)
+                                Text("يعمل بدون إنترنت وبخصوصية تامة بين هواتفك والتابلت واللابتوب.", color = Color.Gray, fontSize = 13.sp)
                                 Text("عنوان جهازك: $roomIp | المنفذ: $roomPort", color = Color.White, fontSize = 13.sp)
                                 Text("الأجهزة القريبة المكتشفة: ${nearbyDevices.size}", color = Color.Gray, fontSize = 13.sp)
 
@@ -507,24 +323,26 @@ fun GateGifApp(
                                         },
                                         colors = ButtonDefaults.buttonColors(containerColor = accent)
                                     ) {
-                                        Icon(Icons.Default.Devices, contentDescription = null)
+                                        Icon(Icons.Default.Devices, contentDescription = null, tint = Color.Black)
                                         Spacer(Modifier.width(8.dp))
-                                        Text("إرسال ملف إلى ${target.deviceTitle}")
+                                        Text("إرسال ملف إلى ${target.deviceTitle}", color = Color.Black)
                                     }
                                 } else {
                                     Button(
                                         onClick = {
-                                            roomIp = localDropEngine.getLocalWifiIpAddress()
-                                            roomPort = localDropEngine.getListeningPort()
-                                            nearbyDevices = localDropEngine.getCurrentDevices()
-                                            messages.add(ChatMsg("النظام", "تم تحديث الغرفة المشتركة المحلية ($roomIp:$roomPort).", false))
+                                            try {
+                                                roomIp = localDropEngine.getLocalWifiIpAddress()
+                                                roomPort = localDropEngine.getListeningPort()
+                                                nearbyDevices = localDropEngine.getCurrentDevices()
+                                                messages.add(ChatMsg("النظام", "تم تحديث الغرفة المشتركة المحلية ($roomIp:$roomPort).", false))
+                                            } catch (_: Exception) {}
                                             currentScreen = "chat"
                                         },
                                         colors = ButtonDefaults.buttonColors(containerColor = accent)
                                     ) {
-                                        Icon(Icons.Default.Devices, contentDescription = null)
+                                        Icon(Icons.Default.Devices, contentDescription = null, tint = Color.Black)
                                         Spacer(Modifier.width(8.dp))
-                                        Text("تحديث والعودة للمحادثة")
+                                        Text("تحديث والعودة للمحادثة", color = Color.Black)
                                     }
                                 }
                             }
@@ -535,7 +353,9 @@ fun GateGifApp(
                 else -> {
                     Column(modifier = Modifier.fillMaxSize()) {
                         LazyColumn(
-                            modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             items(messages) { msg ->
@@ -550,7 +370,7 @@ fun GateGifApp(
                                     ) {
                                         Text(
                                             text = msg.text,
-                                            color = Color.White,
+                                            color = if (msg.isUser) Color.Black else Color.White,
                                             fontSize = fontSize.sp,
                                             modifier = Modifier.padding(12.dp)
                                         )
@@ -560,14 +380,14 @@ fun GateGifApp(
                         }
 
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             IconButton(
-                                onClick = {
-                                    pickImagesForGifLauncher.launch("image/*")
-                                },
+                                onClick = { pickImagesForGifLauncher.launch("image/*") },
                                 modifier = Modifier.background(cardBg, RoundedCornerShape(12.dp))
                             ) {
                                 Icon(Icons.Default.GifBox, contentDescription = "GIF", tint = Color.White)
@@ -595,12 +415,83 @@ fun GateGifApp(
                                 },
                                 modifier = Modifier.background(accent, RoundedCornerShape(12.dp))
                             ) {
-                                Icon(Icons.Default.Send, contentDescription = "إرسال", tint = Color.White)
+                                Icon(Icons.Default.Send, contentDescription = "إرسال", tint = Color.Black)
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    if (showGifStudioDialog && pendingGifImages.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { showGifStudioDialog = false },
+            title = { Text("استوديو GIF المحلي") },
+            text = { Text("تم اختيار ${pendingGifImages.size} صور. هل تريد دمجها في ملف GIF الآن؟") },
+            confirmButton = {
+                TextButton(onClick = {
+                    val imgs = pendingGifImages
+                    showGifStudioDialog = false
+                    coroutineScope.launch(Dispatchers.IO) {
+                        val gifFile = gifMediaEngine.createAnimatedGifFromUris(imgs, 500)
+                        withContext(Dispatchers.Main) {
+                            if (gifFile != null) {
+                                messages.add(ChatMsg("GateGif", "تم إنشاء ملف GIF بنجاح: ${gifFile.absolutePath}", false))
+                            } else {
+                                Toast.makeText(context, "تعذر إنشاء GIF", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                }) { Text("إنشاء GIF") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showGifStudioDialog = false }) { Text("إلغاء") }
+            }
+        )
+    }
+
+    if (showVaultSaveDialog && pendingVaultImageUri != null) {
+        AlertDialog(
+            onDismissRequest = { showVaultSaveDialog = false },
+            title = { Text("حفظ في خزنة الصور المشفرة") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = vaultLabelInput,
+                        onValueChange = { vaultLabelInput = it },
+                        label = { Text("اسم الصورة") }
+                    )
+                    OutlinedTextField(
+                        value = vaultPinInput,
+                        onValueChange = { vaultPinInput = it },
+                        label = { Text("رمز PIN (اختياري)") }
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val uri = pendingVaultImageUri
+                    val label = vaultLabelInput.ifBlank { "صورة محفوظة" }
+                    val pin = vaultPinInput
+                    showVaultSaveDialog = false
+                    if (uri != null) {
+                        coroutineScope.launch(Dispatchers.IO) {
+                            val saved = imageVaultEngine.saveImageToVault(uri, label, pin, true)
+                            withContext(Dispatchers.Main) {
+                                Toast.makeText(
+                                    context,
+                                    if (saved != null) "تم حفظ الصورة في الخزنة بأمان" else "فشل الحفظ",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+                    }
+                }) { Text("حفظ") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showVaultSaveDialog = false }) { Text("إلغاء") }
+            }
+        )
     }
 }
